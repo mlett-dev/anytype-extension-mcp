@@ -72,7 +72,7 @@ func (s *mcpServer) renderToolDefs() []any {
 			"all_rows":        map[string]any{"type": "boolean", "description": fmt.Sprintf("Press Load more in embedded views until every row shows, up to %d per view. Defaults to false.", renderRowCap), "default": false},
 			"image":           map[string]any{"type": "boolean", "description": "false returns the layout report only, without an image. Defaults to true.", "default": true},
 			"show_filters":    map[string]any{"type": "boolean", "description": "Open the filter and sort bar of every query or collection view, as its filter button does, so the image shows each filter. Defaults to false.", "default": false},
-			"show_properties": map[string]any{"type": "boolean", "description": "Open the properties panel, as the info button does, with Hidden and Local open; the report lists every property there by section with key and value. Local lists each key the object holds that its type does not, empty ones too: null marks a key kept with no value, which objects-modify-property set null removes. Defaults to false.", "default": false},
+			"show_properties": map[string]any{"type": "boolean", "description": "Open the properties panel, as the info button does, with Hidden and Local open; the report lists every property there by section with key and value. Local lists each key the object holds that its type does not, empty ones too: null marks a key kept with no value, which objects-modify-property set null removes (internal ones excepted). Defaults to false.", "default": false},
 			"views": map[string]any{
 				"type": "array",
 				"description": "Show other views than the active ones, as a click on the view tab does, without saving the switch. " +

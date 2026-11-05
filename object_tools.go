@@ -52,7 +52,7 @@ func (s *mcpServer) objectToolDefs() []any {
 		},
 		map[string]any{
 			"name":        "object-undo",
-			"description": "Undo the last change to one object, or redo it with direction=redo. The history is per object and covers block edits and property changes made through this server. Use it to back out an edit that went wrong instead of reconstructing the previous state by hand. It does NOT cover archiving: an object removed with delete-object comes back via object-set-archived with archived=false, not through undo.",
+			"description": "Undo the last change to one object, or redo it with direction=redo. The history is per object and covers block edits and property changes made through this server, but lives only in memory: it starts empty whenever Anytype loads the object, which it unloads after about a minute unused, so undo soon after the change. Use it to back out an edit that went wrong instead of reconstructing the previous state by hand. It does NOT cover archiving: an object removed with delete-object comes back via object-set-archived with archived=false, not through undo.",
 			"inputSchema": restSchema([]string{"space_id", "object_id"}, map[string]any{
 				"space_id":  spaceIDProp(),
 				"object_id": strProp("Object whose history to step through."),

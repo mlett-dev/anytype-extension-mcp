@@ -17,7 +17,7 @@ import (
 
 const (
 	serverName    = "anytype-extension-mcp"
-	serverVersion = "0.47.0"
+	serverVersion = "0.48.0"
 	protoVersion  = "2025-11-25"
 )
 

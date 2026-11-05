@@ -998,6 +998,24 @@ blocks added, removed, or changed in text.
 
 `ObjectListModifyDetailValues` with `set: null` stores the key with a null value instead of deleting it. REST leaves null values out, so the property looks gone, but the app's properties panel lists every key an object holds under "Local", empty or not, and shows it as an empty field there. `ObjectListSetDetails` with null deletes the key (`basic.applyDetailUpdates`) and refuses internal keys such as `type`; the app's "Remove from object" uses `ObjectRelationDelete`, which has no such guard. `objects-modify-property` therefore sends a null `set` through `ObjectListSetDetails`.
 
+## Internal properties cannot be removed, only emptied
+
+`description` and `name` are on `bundle.RequiredInternalRelations` (as are `type`, `iconEmoji`, `creator` and others). A fresh object does not hold a description at all: the key is absent from its details, from the index and from REST. Once it has one, no write path takes the key away again, because `basic.validateUpdates` refuses to delete an internal key ("deletion of internal relation is prohibited"). Measured on heart 0.50.8, on a fresh task:
+
+| Write | Stored (gRPC/index) | REST |
+|---|---|---|
+| `""` while absent (gRPC or REST PATCH) | absent: a no-op (`basic.isEmptyValueSet`) | absent |
+| `"Temp"` | `"Temp"` | `"Temp"` |
+| `ObjectListSetDetails` null | unchanged, error | unchanged |
+| REST PATCH `"text": null` | unchanged, HTTP 500 "failed to update object" | unchanged |
+| `ObjectListModifyDetailValues` set null | null | absent |
+| `""` | `""` | `""` |
+| `ObjectRelationDelete` | absent | absent |
+
+Only `ObjectRelationDelete`, which has no guard, gets back to absent, and the app never uses it for these two: its properties panel skips `name` and `description` when it lists local properties (anytype-ts `S.Record.getConflictRelations`), so it never offers "Remove from object" for them. The difference between absent and `""` shows in storage and in REST output, not in the app's panel or in queries: the filter conditions `Empty` and `NotEmpty` treat absent, `""` and null alike, and only an exact `Equal ""` matches the `""` object alone. `objects-modify-property` refuses a null `set` on an internal key before it writes anything, and offers `""` only for name, description and the icon keys. Before that, heart refused it only in the second of the two RPCs, after the call's other operations had been written, and an object that never had the key took the null as a no-op that counted as success.
+
+The undo history (`smartBlock.undo`) is in memory. It starts empty whenever the object is loaded, and the object cache drops an object unused for about a minute (`objectcache`, TTL 60 s, GC every minute). An undo 150 s after a change found nothing. Immediately after three changes, only the last one could be undone; the cause of that was not traced.
+
 ## List RPCs report success when one object succeeded
 
 `ObjectListModifyDetailValues` and `ObjectListSetDetails` (`detailservice.ModifyDetailsList` / `SetDetailsList`) return no error as soon as one object took the change; failures of the others are only logged at WARN level. `objects-modify-property` reads every object back from the index afterwards (heart indexes before the RPC returns) and reports `verified`, `mismatches` and `unverified`.

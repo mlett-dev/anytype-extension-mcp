@@ -452,8 +452,10 @@ type DetailOperation struct {
 // object holds under Local, empty or not: the property stays on the object as
 // an empty field, one click away from a value again. ObjectListSetDetails
 // deletes a key it is given null for (heart basic.applyDetailUpdates), and it
-// refuses heart's internal keys (type, layout, ...), which the app's "Remove
-// from object" (ObjectRelationDelete) would not.
+// refuses heart's internal keys (bundle.RequiredInternalRelations: name,
+// description, type, ...), which the app's "Remove from object"
+// (ObjectRelationDelete) would not. Those are refused here before anything is
+// written, see checkRemovable.
 //
 // Both list RPCs answer success as soon as one object took the change and only
 // log the others (detailservice ModifyDetailsList, SetDetailsList), so the
@@ -505,6 +507,9 @@ func (c *Client) ModifyDetailValues(ctx context.Context, spaceID string, objectI
 		}
 		ops[i] = op
 		if op.HasSet && op.Set == nil {
+			if err := checkRemovable(op.PropertyKey, relationKey); err != nil {
+				return DetailCheck{}, fmt.Errorf("operations[%d]: %w", i, err)
+			}
 			removals = append(removals, &model.Detail{Key: relationKey, Value: toProtoValue(nil)})
 			removed[relationKey] = true
 			continue
@@ -556,6 +561,36 @@ func (c *Client) ModifyDetailValues(ctx context.Context, spaceID string, objectI
 		}
 	}
 	return c.checkDetails(ctx, spaceID, objectIDs, detailExpectations(ops, resolved))
+}
+
+// checkRemovable refuses a null set on one of heart's internal keys. heart
+// refuses it too (basic.validateUpdates: "deletion of internal relation is
+// prohibited"), but only in the second of the two write RPCs, after the first
+// has already written the call's other operations, and only for objects that
+// hold the key: one that never had it takes the null as a no-op, which
+// SetDetailsList counts as success. The answer then depended on the batch.
+// Nothing in the API removes these keys: REST refuses null the same way, and
+// the app's properties panel never offers name and description for removal
+// (anytype-ts S.Record.getConflictRelations skips them). "" empties the value
+// but keeps the key: REST then lists description as "", where an object that
+// never had one lists nothing. That state cannot be restored.
+// Only the keys in emptiable get the hint: heart refuses type outright, a
+// boolean or date does not take "", and the rest are heart's own bookkeeping.
+func checkRemovable(label, relationKey string) error {
+	key := domain.RelationKey(relationKey)
+	if !bundle.IsInternalRelation(key) {
+		return nil
+	}
+	msg := fmt.Sprintf("%s is an internal property and cannot be removed (set null), here or through REST; nothing was changed", label)
+	if emptiable[key] {
+		msg += ". set \"\" empties it but keeps it on the object as \"\""
+	}
+	return errors.New(msg)
+}
+
+var emptiable = map[domain.RelationKey]bool{
+	bundle.RelationKeyName: true, bundle.RelationKeyDescription: true,
+	bundle.RelationKeyIconEmoji: true, bundle.RelationKeyIconImage: true,
 }
 
 // resolveTagOperation turns the tag names and keys of a select or multi-select

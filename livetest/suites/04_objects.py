@@ -200,6 +200,42 @@ def run(s):
         operations=[{"property_key": "type", "set": None}],
     )
     s.check("removing an internal property is refused", status == "err", msg)
+    # description is internal as well. heart refused it only in the second of
+    # the two write RPCs, after the first had written the other operations,
+    # and only on objects holding it: on one that never had a description
+    # the null was a no-op, and a batch with such an object "succeeded".
+    plain = s.page("never described")
+    status, msg = s.c.try_call(
+        "objects-modify-property", space_id=s.space_id, object_ids=[targets[0], plain],
+        operations=[{"property_key": "done", "set": False}, {"property_key": "description", "set": None}],
+    )
+    after = s.c.call(
+        "get-object-compact", space_id=s.space_id, object_id=targets[0],
+        property_keys=["description", "done"],
+    )["object"]
+    s.check(
+        "description set null is refused before anything is written",
+        status == "err" and 'set ""' in msg
+        and ((after.get("properties") or {}).get("description") or {}).get("value") == "SAMMELWERT"
+        and ((after.get("properties") or {}).get("done") or {}).get("value") is True,
+        f"{msg} {after}",
+    )
+    status, msg = s.c.try_call(
+        "objects-modify-property", space_id=s.space_id, object_ids=[plain],
+        operations=[{"property_key": "description", "set": None}],
+    )
+    s.check(
+        "description set null is refused on an object that never had one too",
+        status == "err" and "internal" in msg, msg,
+    )
+    emptied = s.c.call(
+        "objects-modify-property", space_id=s.space_id, object_ids=[targets[0], plain],
+        operations=[{"property_key": "description", "set": ""}],
+    )
+    s.check(
+        "set \"\" empties description, and counts the untouched object as verified",
+        emptied.get("updated") is True and emptied.get("verified") == 2, emptied,
+    )
     versions = s.c.call(
         "object-versions", space_id=s.space_id, object_id=targets[0], limit=3,
     )["versions"]

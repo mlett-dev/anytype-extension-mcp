@@ -1319,7 +1319,7 @@ func compactOptionSchemaProperties() map[string]any {
 		},
 		"include_properties": map[string]any{
 			"type":        "boolean",
-			"description": "Include simplified properties. Prefer property_keys when you know the exact properties. If property_keys is empty, only max_properties are included. empty_keys then names properties the object holds with no value (null, \"\", []): left out of properties, but shown by the app; objects-modify-property set null removes them.",
+			"description": "Include simplified properties. Prefer property_keys when you know the exact properties. If property_keys is empty, only max_properties are included. empty_keys then names properties the object holds with no value (null, \"\", []): left out of properties, but shown by the app; objects-modify-property set null removes them, except internal ones such as description.",
 			"default":     false,
 		},
 		"include_type": map[string]any{
