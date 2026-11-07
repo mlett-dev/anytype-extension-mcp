@@ -177,9 +177,6 @@ the call and apply to every returned object — not inside `items`.
 - `ANYTYPE_MCP_TOOLSET` — `full` (default) or `lean`
 - `UNSPLASH_ACCESS_KEY` — enables `unsplash-search` / `unsplash-download`
 - `ANYTYPE_RENDER_URL` — API of a renderer daemon; enables `object-render`
-- `ANYTYPE_CALL_LOG_DIR` — directory for the call log (see below); unset, no
-  log is written. `ANYTYPE_CALL_LOG_DAYS` (default `30`) days are kept, and
-  `AEM_CONSUMER` is written into every line to name who started the server
 - `ANYTYPE_RESPONSE_BUDGET_KB` (default `128`, `0` for no limit) — the most a
   search or list answers with; see "List, search, and view tools"
 
@@ -190,31 +187,25 @@ Without a key the Unsplash tools report that none is configured.
 
 ### Call log
 
-With `ANYTYPE_CALL_LOG_DIR` set, the server appends one JSON line per message
-to `calls-YYYY-MM-DD.jsonl` (UTC) in that directory: time, a random id per
-server process and a sequence number, the client from `initialize`, the
-method and tool, the argument *names*, a hash over the arguments, every
-`*_id` argument as a short hash, whether the tool writes, duration, result
-size, ok or the error message (Anytype ids in it hashed), hashes of the
-export links handed out and of the URIs read back, and notes such as a reused
-render or export. Argument values, texts and results are never written.
+The server writes no log of its own (it did up to v0.48.0). A call log is
+best kept outside the server, by a small stdio proxy between client and
+server that reads the JSON-RPC traffic along and writes one line per message:
+method, tool, argument names, a hash over the arguments, duration, size,
+ok or error, the client from `initialize`, and for ChatGPT the conversation
+from `_meta` (`openai/session`). One proxy then logs every MCP server alike.
 
-One process can serve many conversations: the ChatGPT tunnel sends every chat
-through a single one. ChatGPT names the conversation in each request's
-`_meta` (`openai/session`, an anonymized id); its hash is the `chat` field.
-No other `_meta` value is read, since it also carries the user's location.
+What only the server knows about a call it adds to that call's result, in
+`result._meta.calllog` — clients ignore unknown `_meta` keys:
 
-Several server processes can share the directory: lines are appended whole,
-files are never renamed, days past the retention are deleted at start, and a
-day stops at 64 MiB after one marker line. A log that cannot be written
-switches itself off instead of failing a call.
+- `reused`: `"render"` or `"export"` when a recent result was handed out again
+  instead of being made a second time
+- `render_ms`: time the renderer took for `object-render`
+- `cut`: entries left out of a list or search to stay within the response
+  budget (`ANYTYPE_RESPONSE_BUDGET_KB`)
 
-`scripts/calllog-report.py DIR [--days N] [--client TEXT] [--tool NAME] [--chat HASH]`
-summarises it: sessions per client, ChatGPT conversations with their calls and
-writes, calls, failures, p50/p95 time and size per tool, calls repeated with
-the same arguments within 120 s in one conversation (split into reads and
-writes), export links never read, the most frequent errors and the slowest
-calls.
+The notes belong to the message they come with and are reset for the next.
+Tool annotations (`readOnlyHint`, `destructiveHint`) in `tools/list` tell a
+proxy which calls write.
 
 ### Session token
 

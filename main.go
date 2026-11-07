@@ -17,7 +17,7 @@ import (
 
 const (
 	serverName    = "anytype-extension-mcp"
-	serverVersion = "0.48.0"
+	serverVersion = "0.49.0"
 	protoVersion  = "2025-11-25"
 )
 
@@ -100,11 +100,11 @@ type mcpServer struct {
 	// so no lock.
 	renders []renderMemo
 
-	// callLog is nil unless ANYTYPE_CALL_LOG_DIR is set. notes collects what
-	// a tool adds to its log line (a reused export, the renderer's time) and
-	// is reset for every message.
-	callLog *callLog
-	notes   map[string]any
+	// notes collects what only the server knows about a call (a reused
+	// export, the renderer's time, entries cut to the size budget). It is
+	// reset for every message and handed out in result._meta.calllog, for a
+	// call log kept outside the server (a stdio proxy reads it there).
+	notes map[string]any
 }
 
 func main() {
@@ -128,8 +128,6 @@ func main() {
 	}
 
 	srv := &mcpServer{cfg: cfg}
-	logDays, _ := strconv.Atoi(getEnv("ANYTYPE_CALL_LOG_DAYS", "0"))
-	srv.callLog = newCallLog(strings.TrimSpace(os.Getenv("ANYTYPE_CALL_LOG_DIR")), strings.TrimSpace(os.Getenv("AEM_CONSUMER")), logDays, time.Now())
 	if err := srv.run(os.Stdin, os.Stdout); err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", serverName, err)
 		os.Exit(1)
@@ -146,7 +144,6 @@ func (s *mcpServer) run(stdin io.Reader, stdout io.Writer) error {
 			return err
 		}
 
-		start := time.Now()
 		s.notes = nil
 		var req rpcRequest
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -157,31 +154,53 @@ func (s *mcpServer) run(stdin io.Reader, stdout io.Writer) error {
 					Message: "parse error: invalid JSON",
 				},
 			}
-			size, err := writeResponse(writer, framing, resp)
-			s.callLog.record(rpcRequest{Method: "(unparsable)"}, resp, true, size, start, nil)
-			if err != nil {
+			if _, err := writeResponse(writer, framing, resp); err != nil {
 				return err
 			}
 			continue
 		}
 
 		resp, send := s.handleRequest(req)
-		size := 0
 		if send {
-			if size, err = writeResponse(writer, framing, resp); err != nil {
+			attachNotes(&resp, s.notes)
+			if _, err = writeResponse(writer, framing, resp); err != nil {
 				return err
 			}
 		}
-		s.callLog.record(req, resp, send, size, start, s.notes)
 	}
 }
 
 // note adds a field to the call log line of the message being handled.
+// Notes travel in result._meta.calllog; see attachNotes.
 func (s *mcpServer) note(key string, value any) {
 	if s.notes == nil {
 		s.notes = map[string]any{}
 	}
 	s.notes[key] = value
+}
+
+// attachNotes puts the notes of this message into result._meta.calllog, next
+// to any _meta the result already has. Clients ignore unknown _meta keys.
+func attachNotes(resp *rpcResponse, notes map[string]any) {
+	if len(notes) == 0 {
+		return
+	}
+	result, ok := resp.Result.(map[string]any)
+	if !ok {
+		return
+	}
+	meta := map[string]any{}
+	if existing, present := result["_meta"]; present {
+		m, ok := existing.(map[string]any)
+		if !ok {
+			return
+		}
+		for k, v := range m {
+			meta[k] = v
+		}
+	}
+	meta["calllog"] = notes
+	result["_meta"] = meta
 }
 
 func (s *mcpServer) handleRequest(req rpcRequest) (rpcResponse, bool) {
