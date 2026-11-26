@@ -50,7 +50,8 @@ case "${1:-}" in
 esac
 
 # /root/.anytype is the account directory inside the server container (the
-# documented mount point), not a host path; Participant-IDs carry a full space
+# documented mount point) and /opt/protoc the compiler inside a build image,
+# not host paths; an assignment from "$(command)" or "${VAR}" holds no secret; Participant-IDs carry a full space
 # ID after the prefix, so short test stand-ins like _participant_abc pass.
 #
 # Placeholders that look like the real thing on purpose. Test fixtures need to
@@ -66,7 +67,7 @@ fi
 
 # name<TAB>pattern (PCRE)
 PATTERNS=$(cat <<'EOF'
-Host-Pfad	/(home|Users|srv|opt|mnt)/[A-Za-z0-9._-]+|/root/(?!\.anytype\b)[A-Za-z0-9._-]+
+Host-Pfad	/(home|Users|srv|mnt)/[A-Za-z0-9._-]+|/opt/(?!protoc\b)[A-Za-z0-9._-]+|/root/(?!\.anytype\b)[A-Za-z0-9._-]+
 GitHub-Token	gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}
 API-Token	\b(sk|xoxb|xoxp|xoxa|xoxr|glpat)-[A-Za-z0-9_-]{16,}|\bsk-(ant|proj)-[A-Za-z0-9_-]{8,}
 Google-API-Key	\bAIza[0-9A-Za-z_-]{35}\b
@@ -75,7 +76,7 @@ AWS-Key	\bAKIA[0-9A-Z]{16}\b
 Privater Schlüssel	-----BEGIN [A-Z ]*PRIVATE KEY-----
 JWT	\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.
 Bearer-Token	(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}
-Zugewiesenes Geheimnis	(?i)\b(password|passwd|secret|api_?key|access_?token|session_?token)\b\s*[:=]\s*['"][^'"]{8,}['"]
+Zugewiesenes Geheimnis	(?i)\b(password|passwd|secret|api_?key|access_?token|session_?token)\b\s*[:=]\s*['"](?!\$[({])[^'"]{8,}['"]
 Echte Content-ID	\bbaf[ky][a-z2-7]{20,}
 Participant-ID	_participant_[a-z0-9]{20,}
 Anytype-Identity	\bA[1-9A-HJ-NP-Za-km-z]{47}\b
