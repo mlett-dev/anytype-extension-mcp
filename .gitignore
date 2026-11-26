@@ -23,3 +23,6 @@ deployment.json
 
 # Lokale Liste bekannter Geheimnisse für scripts/check-private.sh, nie committen
 .private-secrets
+
+# Installation values for scripts/release.sh
+local.env

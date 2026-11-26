@@ -633,6 +633,44 @@ because writing it there would publish exactly what it keeps out:
 
 The script warns when either file is missing.
 
+## Releasing a new version
+
+There is exactly **one** way to put a version live: `scripts/release.sh`. Do
+not build, retag or replace the production image any other way, and do not
+write a deploy script of your own. Every regression that reached production so
+far skipped one of the steps below: 0.50.0 went live through a separate deploy
+script without the full live suite and broke file properties, tag updates and
+icon removal for days.
+
+```bash
+# 0. raise serverVersion in main.go, commit (the hooks check the commit)
+scripts/release.sh build            # private-data check, vet, unit tests,
+                                    # candidate image vX.Y.Z, FULL live suite
+scripts/release.sh golive --restart # :local -> candidate, short live check,
+                                    # automatic rollback, consumer restarts
+scripts/release.sh status           # live version, consumers on old images
+scripts/release.sh rollback         # back to the previous image
+```
+
+What the steps guarantee:
+
+- **build** refuses uncommitted changes, so every image matches a revision; it
+  labels the image with version and revision. The candidate is tested through
+  the production launcher itself (`ANYTYPE_MCP_IMAGE`), so the startup path,
+  secrets and call log are exactly the real ones. The full live suite takes
+  about 30 minutes; only a candidate that passed it can go live.
+- **golive** refuses a candidate that changed after its test, keeps the old
+  image as `prev-vX.Y.Z`, switches, runs a short live check and rolls back by
+  itself if that fails. It compares the tool lists of old and new version.
+- **Consumers keep their image until restarted.** Every MCP client starts its
+  own `docker run` of the launcher. Without `--restart`, run the commands it
+  prints; `status` shows any consumer still on an old image.
+- **When the tool list changed**, refresh the ChatGPT connector and start a new
+  chat, otherwise ChatGPT neither sees new tools nor changed parameters.
+
+Installation values (launcher path, test space, restart commands) live in the
+git-ignored `local.env`; see `local.env.example`.
+
 ## Build locally (static)
 
 ```bash

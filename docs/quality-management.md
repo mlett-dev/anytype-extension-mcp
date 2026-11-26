@@ -230,14 +230,13 @@ fail.
   it checks dry-run, saved value and idempotence on the temporary objects.
 - Build/test with bounded parallelism on a shared server, e.g.
   `GOMAXPROCS=2 go test -p 2 ./...`. No language model is involved.
-- `deploy.py` tests, builds a static binary, snapshots source and the previous
-  image, prepares a candidate image and atomically replaces the image tag when
-  explicitly invoked with `--publish`. It can restart the specified tunnel
-  service and reads its health endpoint back. Existing MCP sessions keep their
-  old process until reconnected. The call-log proxy remains in the launcher;
-  new tools carry read-only/destructive/open-world annotations.
-- After deployment, refresh the connector in ChatGPT and open a new chat to
-  pick up the current tools and the additive schema fields.
+- Releases go through `scripts/release.sh` only (README, "Releasing a new
+  version"). The `deploy.py` used for 0.50.0 and 0.51.0 was removed on
+  2026-11-26: it skipped the full live suite, layered a new binary over the old
+  image instead of building it, and restarted no consumer, which is how the
+  0.50.0 regressions reached production unnoticed.
+- When the tool list changes, refresh the connector in ChatGPT and open a new
+  chat; `release.sh golive` says so when it does.
 
 ## Native constraints and saved views (0.51.0)
 
