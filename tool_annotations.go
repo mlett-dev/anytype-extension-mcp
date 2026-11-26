@@ -62,6 +62,10 @@ var toolAnnotations = map[string]toolHints{
 	"debug-receive-file":               openWorldTool(hintReadOnly), // fetch_reference
 	"debug-receive-openai-file":        openWorldTool(hintReadOnly), // fetches download_url
 	"server-info":                      hintReadOnly,
+	"property-get-object-types":        hintReadOnly,
+	"property-set-object-types":        hintDestructive,
+	"quality-plan":                     hintReadOnly,
+	"quality-audit":                    hintDestructive,
 
 	// Compact REST wrappers.
 	"get-list-objects-compact":    hintReadOnly,

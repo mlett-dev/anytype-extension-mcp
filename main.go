@@ -17,7 +17,7 @@ import (
 
 const (
 	serverName    = "anytype-extension-mcp"
-	serverVersion = "0.49.0"
+	serverVersion = "0.51.1"
 	protoVersion  = "2025-11-25"
 )
 
@@ -33,7 +33,7 @@ var includeFilesProp = map[string]any{
 	"default":     true,
 }
 
-const compactOutputOptionsDescription = "Compact output options are response-shaping only. fields selects top-level object fields such as id, name, snippet, layout, archived, space_id, object, type, icon, properties, or markdown. property_keys selects entries inside the returned properties object. Do not put property names in fields, and do not put top-level fields in property_keys."
+const compactOutputOptionsDescription = "Compact output options are response-shaping only. An omitted icon/property/type in compact output does not mean it is absent in storage. fields selects top-level object fields such as id, name, snippet, layout, archived, space_id, object, type, icon, properties, or markdown. property_keys selects entries inside the returned properties object. Do not put property names in fields, and do not put top-level fields in property_keys."
 
 const bulkCompactOptionsDescription = "For many tools, compact output options such as fields, property_keys, include_properties, include_type, include_icon, and max_properties belong at the top level of the tool call and apply to every returned object. Do not put these compact options inside items."
 
@@ -85,7 +85,8 @@ const (
 )
 
 type mcpServer struct {
-	cfg serverConfig
+	qualityNative func(string, string) (map[string]any, error)
+	cfg           serverConfig
 
 	// lastRawParams is the tools/call params exactly as they arrived, kept for
 	// debug-receive-file: the map[string]any the dispatchers get has already
@@ -278,7 +279,7 @@ func (s *mcpServer) handleRequest(req rpcRequest) (rpcResponse, bool) {
 			return rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Result:  toolResult(map[string]any{"error": explainError(err.Error())}, true),
+				Result:  toolResult(qualityErrorPayload(err), true),
 			}, true
 		}
 		return rpcResponse{
@@ -369,7 +370,7 @@ func (s *mcpServer) callTool(name string, args map[string]any) (any, error) {
 func (s *mcpServer) allToolDefs() []any {
 	inputRootDesc := fmt.Sprintf("List files staged under the configured input root %q. Use this before upload. Reuse returned relative_path values verbatim for file-upload or file-upload-many, especially for spaces, umlauts, and special characters.", s.cfg.inRoot)
 	outputRootDesc := fmt.Sprintf("List files under the configured output root %q after downloads. This tool only lists local output files; it does not download from Anytype.", s.cfg.outRoot)
-	return annotateTools(append([]any{
+	return annotateTools(withQualityParams(append([]any{
 		map[string]any{
 			"name":        "file-info",
 			"description": fmt.Sprintf("Show the currently configured roots and exact usage hints. input_root=%q, output_root=%q, server_input_root=%q, server_output_root=%q.", s.cfg.inRoot, s.cfg.outRoot, s.cfg.serverInRoot, s.cfg.serverOutRoot),
@@ -981,7 +982,7 @@ func (s *mcpServer) allToolDefs() []any {
 				},
 			}),
 		},
-	}, s.extraToolDefs()...))
+	}, s.extraToolDefs()...)))
 }
 
 // extraToolDefs collects the tool groups that live outside the literal above.
@@ -993,7 +994,7 @@ func (s *mcpServer) extraToolDefs() []any {
 		s.tableToolDefs(), s.objectToolDefs(), s.transferToolDefs(),
 		s.extrasToolDefs(), s.spaceOpsToolDefs(), s.sidebarToolDefs(),
 		s.coverToolDefs(),
-		s.usageToolDefs(), s.serverInfoToolDefs(),
+		s.usageToolDefs(), s.serverInfoToolDefs(), s.qualityToolDefs(), s.propertyTypeToolDefs(),
 		s.debugToolDefs(), s.openAIFileToolDefs(), s.attachmentToolDefs(),
 		s.exportToolDefs(), s.pdfToolDefs(), s.renderToolDefs(),
 	} {
@@ -1012,7 +1013,7 @@ func (s *mcpServer) extraDispatchers() []toolDispatcher {
 		s.dispatchTableTool, s.dispatchObjectTool, s.dispatchTransferTool,
 		s.dispatchExtrasTool, s.dispatchSpaceOpsTool, s.dispatchSidebarTool,
 		s.dispatchCoverTool,
-		s.dispatchUsageTool, s.dispatchServerInfoTool,
+		s.dispatchUsageTool, s.dispatchServerInfoTool, s.dispatchQualityTool, s.dispatchPropertyTypeTool,
 		s.dispatchDebugTool, s.dispatchAttachmentTool,
 	}
 }

@@ -205,7 +205,7 @@ func (s *mcpServer) queryToolDefs() []any {
 		},
 		map[string]any{
 			"name":        "query-set-source",
-			"description": "Replace the source types of a query. This is what decides which objects the query can return; it cannot be set through the REST API.\n\nAnytype rebuilds the dataview from the new source, so the views survive but their columns are re-derived from the type: column widths and which columns are visible go back to the type's defaults. The default object type and template of each view are restored afterwards, because anytype clears them here. Set the source first, then configure the views.",
+			"description": "Replace and verify the durable source types of a standalone query, preserving saved view settings and columns. Embedded views follow their target query source; their presentation remains independent. Incompatible creation defaults must be explicitly changed/cleared first.  This is what decides which objects the query can return; it cannot be set through the REST API.\n\nAnytype rebuilds the dataview from the new source, so the views survive but their columns are re-derived from the type: column widths and which columns are visible go back to the type's defaults. The default object type and template of each view are restored afterwards, because anytype clears them here. Set the source first, then configure the views.",
 			"inputSchema": restSchema([]string{"space_id", "object_id", "source"}, map[string]any{
 				"space_id":  spaceIDProp(),
 				"object_id": strProp("Query object id."),
@@ -793,7 +793,7 @@ func (s *mcpServer) toolQuerySetSource(args map[string]any) (map[string]any, err
 	}
 	return map[string]any{
 		"space_id": spaceID, "object_id": objectID, "block_id": blockID,
-		"source": source, "updated": true,
+		"source": source, "updated": true, "verified": true,
 	}, nil
 }
 
@@ -839,7 +839,8 @@ func (s *mcpServer) toolQueryViewUpdate(args map[string]any) (map[string]any, er
 	return map[string]any{
 		"space_id": spaceID, "object_id": objectID, "block_id": blockID,
 		"view_id": viewID, "updated": true,
-		"note": "everything passed in this call was written and everything omitted kept its stored value; a passed list replaced the previous one entirely",
+		"verified": true,
+		"note":     "saved view reread after closing/reopening; omitted settings preserved. Explicit lists replace the prior list. Standalone presentation changes do not automatically propagate to embedded copies",
 	}, nil
 }
 

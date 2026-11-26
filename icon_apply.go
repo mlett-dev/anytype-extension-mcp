@@ -315,3 +315,18 @@ func (s *mcpServer) fillTypeImageIcons(spaceID string, typeObjs []map[string]any
 		}
 	}
 }
+
+func (s *mcpServer) ensureExactIcon(space, id string, args map[string]any) error {
+	icon, _ := args["icon"].(map[string]any)
+	format := requestedIconFormat(args)
+	if format != "emoji" && format != "file" {
+		return nil
+	}
+	value := stringValue(icon[iconValueKeys[format]])
+	client, err := s.grpcClient()
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.EnsureExactIconValue(context.Background(), space, id, format, value)
+}

@@ -175,18 +175,31 @@ def run(s):
     )
 
     # heart answers a list call with success as soon as one object took the
-    # change; the object it could not reach is only logged there.
+    # change; the object it could not reach is only logged there. Since 0.50.0
+    # the quality preflight reads every object before the first write, so a
+    # missing one refuses the whole batch instead of a partial write.
     missing = "bafyreinotthere"
-    partial = s.c.call(
+
+    def done_value():
+        o = s.c.call("get-object-compact", space_id=s.space_id, object_id=targets[0],
+                     property_keys=["done"])["object"]
+        return ((o.get("properties") or {}).get("done") or {}).get("value")
+
+    before = done_value()
+    status, msg = s.c.try_call(
         "objects-modify-property", space_id=s.space_id, object_ids=[targets[0], missing],
-        operations=[{"property_key": "done", "set": True}],
+        operations=[{"property_key": "done", "set": not before}],
     )
+    s.settle()
     s.check(
-        "an object the change did not reach makes updated false and is named",
-        partial.get("updated") is False and partial.get("verified") == 1
-        and missing in (partial.get("unverified") or []),
-        partial,
+        "a batch with an unreachable object is refused before any write",
+        status == "err" and "not found" in msg and done_value() == before,
+        (msg[:150], before, done_value()),
     )
+    # The checks below expect done=true on targets[0]; up to 0.49 the partial
+    # write above left it there.
+    s.c.call("objects-modify-property", space_id=s.space_id, object_ids=[targets[0]],
+             operations=[{"property_key": "done", "set": True}])
     status, msg = s.c.try_call(
         "objects-modify-property", space_id=s.space_id, object_ids=[targets[0]],
         operations=[{"property_key": "done", "set": None}, {"property_key": "done", "set": True}],

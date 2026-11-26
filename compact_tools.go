@@ -213,15 +213,20 @@ func (s *mcpServer) toolObjectsCreateCompactMany(args map[string]any) (map[strin
 	tags := s.newLinkTagResolver(spaceID)
 	defer tags.close()
 	for i, item := range itemMaps {
+		if _, ok := item["quality_context"]; !ok {
+			if c, ok := args["quality_context"]; ok {
+				item["quality_context"] = c
+			}
+		}
 		body, err := createObjectRequestBody(item)
 		if err == nil {
 			err = tags.resolveBodyTags(body)
 		}
 		if err != nil {
-			results = append(results, map[string]any{
-				"index": i,
-				"error": err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -229,12 +234,12 @@ func (s *mcpServer) toolObjectsCreateCompactMany(args map[string]any) (map[strin
 			continue
 		}
 
-		payload, err := s.anytypeAPIRequest(http.MethodPost, "/v1/spaces/"+url.PathEscape(spaceID)+"/objects", nil, body)
+		payload, err := s.qualityCreate(spaceID, body, item)
 		if err != nil {
-			results = append(results, map[string]any{
-				"index": i,
-				"error": err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -243,10 +248,10 @@ func (s *mcpServer) toolObjectsCreateCompactMany(args map[string]any) (map[strin
 		}
 		obj, err := objectFromPayload(payload, "object")
 		if err != nil {
-			results = append(results, map[string]any{
-				"index": i,
-				"error": err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -261,26 +266,29 @@ func (s *mcpServer) toolObjectsCreateCompactMany(args map[string]any) (map[strin
 		// the template loses, so a template emoji should outlive the icon passed
 		// here. That last step is read from heart's source, not measured — see
 		// the note in livetest/suites/11_icons.py.
+		q := obj["quality"]
 		obj, iconOK, iconNote := s.applyIcon(s.objectIconTarget(spaceID, objectID), requestedIconFormat(item), obj)
+		obj["quality"] = q
 		entry := map[string]any{
 			"index":     i,
 			"object_id": objectID,
 			"created":   true,
 			"object":    compactListObject(obj, opts),
 		}
+		carryQuality(entry, obj)
 		for key, value := range iconFields(iconNote, iconOK) {
 			entry[key] = value
 		}
 		// The object exists either way, so "created" stays true — but an icon
 		// that never took still makes this entry a failure to report.
-		if !iconOK {
-			entry["error"] = iconNote
+		if !iconOK || !qualityOK(obj) {
+			entry["error"] = qualityWriteFailure(obj, iconNote)
 			errorCount++
 		} else {
 			okCount++
 		}
 		results = append(results, entry)
-		if !iconOK && stopOnError {
+		if (!iconOK || !qualityOK(obj)) && stopOnError {
 			break
 		}
 	}
@@ -324,10 +332,14 @@ func (s *mcpServer) toolObjectUpdateCompact(args map[string]any) (map[string]any
 	result := map[string]any{
 		"space_id":     spaceID,
 		"object_id":    objectID,
-		"updated":      iconOK,
+		"updated":      iconOK && qualityOK(obj),
 		"object":       compactListObject(obj, opts),
 		"api_base_url": s.cfg.apiBaseURL,
 		"api_version":  s.cfg.apiVersion,
+	}
+	carryQuality(result, obj)
+	if !qualityOK(obj) {
+		result["error"] = qualityWriteFailure(obj, iconNote)
 	}
 	for key, value := range iconFields(iconNote, iconOK) {
 		result[key] = value
@@ -358,12 +370,17 @@ func (s *mcpServer) toolObjectsUpdateCompactMany(args map[string]any) (map[strin
 	tags := s.newLinkTagResolver(spaceID)
 	defer tags.close()
 	for i, item := range itemMaps {
+		if _, ok := item["quality_context"]; !ok {
+			if c, ok := args["quality_context"]; ok {
+				item["quality_context"] = c
+			}
+		}
 		objectID, err := requiredString(item, "object_id")
 		if err != nil {
-			results = append(results, map[string]any{
-				"index": i,
-				"error": err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -376,11 +393,11 @@ func (s *mcpServer) toolObjectsUpdateCompactMany(args map[string]any) (map[strin
 			err = tags.resolveBodyTags(body)
 		}
 		if err != nil {
-			results = append(results, map[string]any{
-				"index":     i,
-				"object_id": objectID,
-				"error":     err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["object_id"] = objectID
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -389,11 +406,11 @@ func (s *mcpServer) toolObjectsUpdateCompactMany(args map[string]any) (map[strin
 		}
 		obj, iconOK, iconNote, err := s.patchObject(spaceID, objectID, item, body)
 		if err != nil {
-			results = append(results, map[string]any{
-				"index":     i,
-				"object_id": objectID,
-				"error":     err.Error(),
-			})
+			entry := qualityErrorPayload(err)
+			entry["index"] = i
+			entry["object_id"] = objectID
+			entry["error"] = err.Error()
+			results = append(results, entry)
 			errorCount++
 			if stopOnError {
 				break
@@ -403,22 +420,23 @@ func (s *mcpServer) toolObjectsUpdateCompactMany(args map[string]any) (map[strin
 		entry := map[string]any{
 			"index":     i,
 			"object_id": objectID,
-			"updated":   iconOK,
+			"updated":   iconOK && qualityOK(obj),
 			"object":    compactListObject(obj, opts),
 		}
+		carryQuality(entry, obj)
 		for key, value := range iconFields(iconNote, iconOK) {
 			entry[key] = value
 		}
 		// An entry whose icon never took is a failed update, not a partial one:
 		// counting it as ok is exactly the false success this check exists for.
-		if !iconOK {
-			entry["error"] = iconNote
+		if !iconOK || !qualityOK(obj) {
+			entry["error"] = qualityWriteFailure(obj, iconNote)
 			errorCount++
 		} else {
 			okCount++
 		}
 		results = append(results, entry)
-		if !iconOK && stopOnError {
+		if (!iconOK || !qualityOK(obj)) && stopOnError {
 			break
 		}
 	}
@@ -459,7 +477,7 @@ func createObjectRequestBody(args map[string]any) (map[string]any, error) {
 // alone, or no icon at all when the call removes it (REST refuses an empty
 // built-in icon, so removal goes over gRPC). It returns the object as it stands
 // afterwards.
-func (s *mcpServer) patchObject(spaceID, objectID string, args, body map[string]any) (map[string]any, bool, string, error) {
+func (s *mcpServer) patchObjectUnchecked(spaceID, objectID string, args, body map[string]any) (map[string]any, bool, string, error) {
 	removal := iconRemoval(args)
 	if removal {
 		delete(body, "icon")
@@ -480,6 +498,9 @@ func (s *mcpServer) patchObject(spaceID, objectID string, args, body map[string]
 	}
 	if !removal {
 		obj, ok, note := s.applyIcon(target, requestedIconFormat(args), obj)
+		if err := s.ensureExactIcon(spaceID, objectID, args); err != nil {
+			return obj, false, "requested icon could not be verified: " + err.Error(), nil
+		}
 		return obj, ok, note, nil
 	}
 	ok, note := s.removeIcon(spaceID, objectID)

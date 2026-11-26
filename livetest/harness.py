@@ -16,7 +16,7 @@ import time
 PROBE_PREFIX = "LIVETEST"
 
 
-def _require_env(name, what, example="/srv/anytype/shared"):
+def _require_env(name, what, example="/path/to/shared"):
     """Read a setting from the environment, or explain what to set and why.
 
     These used to carry the defaults of the machine they were written on, which

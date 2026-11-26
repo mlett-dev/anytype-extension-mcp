@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mlett-dev/anytype-extension-mcp/anytypefiles"
+	"github.com/mlett-dev/anytype-extension-mcp/quality"
 )
 
 // Export, import, version history and a handful of object actions the REST API
@@ -118,7 +119,7 @@ func (s *mcpServer) transferToolDefs() []any {
 		},
 		map[string]any{
 			"name":        "template-create",
-			"description": "Create a template from an existing object, or copy an existing template with source_template_id. The new template belongs to the source object's type and shows up when creating objects of that type. The REST template tools can only read templates.",
+			"description": "Create a template from an existing object, or copy an existing template with source_template_id. Anytype deliberately clears visible property values when making a template from an object; the body/layout/icon survive. Set desired default property values on the resulting template explicitly before using it. The new template belongs to the source object's type and shows up when creating objects of that type. The REST template tools can only read templates.",
 			"inputSchema": restSchema([]string{"space_id"}, map[string]any{
 				"space_id":           spaceIDProp(),
 				"object_id":          strProp("Object to turn into a template."),
@@ -639,14 +640,82 @@ func (s *mcpServer) toolModifyProperty(args map[string]any) (map[string]any, err
 	}
 	defer client.Close()
 
+	// Preflight the entire batch before the first write, against each object's
+	// own type. Native add/remove and set:null semantics remain unchanged.
+	engine, err := s.qualityEngine()
+	if err != nil {
+		return nil, err
+	}
+	session, err := engine.Open(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*quality.Plan, 0, len(objectIDs))
+	extras := make([][]anytypefiles.DetailOperation, 0, len(objectIDs))
+	for _, objectID := range objectIDs {
+		links, removed, err := client.PreviewDetailChanges(context.Background(), spaceID, objectID, ops)
+		if err != nil {
+			return nil, err
+		}
+		// The native path accepts bundled keys the space index does not list
+		// (e.g. starred); give the quality layer their bundle definition.
+		for _, link := range links {
+			k := quality.String(link["key"])
+			if _, known := session.Props[k]; !known {
+				if def, ok := anytypefiles.BundledPropertyDefinition(k); ok {
+					session.RegisterNative(def)
+				}
+			}
+		}
+		plan, err := session.Plan(objectID, map[string]any{"properties": links}, nil, false)
+		if err != nil {
+			return nil, err
+		}
+		session.CheckRemovals(plan, removed)
+		if !plan.Ready() {
+			return nil, &quality.Rejected{Plan: plan}
+		}
+		explicit := map[string]bool{}
+		for _, link := range links {
+			explicit[quality.String(link["key"])] = true
+		}
+		var supplement []anytypefiles.DetailOperation
+		for k, v := range plan.Expected {
+			if !explicit[k] {
+				supplement = append(supplement, anytypefiles.DetailOperation{PropertyKey: k, Set: v, HasSet: true})
+			}
+		}
+		// Native verification below checks that removals really remove the keys.
+		for _, key := range removed {
+			delete(plan.Expected, key)
+		}
+		plans = append(plans, plan)
+		extras = append(extras, supplement)
+	}
 	check, err := client.ModifyDetailValues(context.Background(), spaceID, objectIDs, ops)
 	if err != nil {
 		return nil, err
 	}
+	qualityResults := []map[string]any{}
+	qualityComplete := check.Complete()
+	for i, objectID := range objectIDs {
+		if len(extras[i]) > 0 {
+			extraCheck, err := client.ModifyDetailValues(context.Background(), spaceID, []string{objectID}, extras[i])
+			if err != nil {
+				qualityComplete = false
+				qualityResults = append(qualityResults, map[string]any{"object_id": objectID, "error": err.Error(), "written": true})
+				continue
+			}
+			qualityComplete = qualityComplete && extraCheck.Complete()
+		}
+		_, v := s.qualityVerify(session, plans[i], objectID)
+		qualityResults = append(qualityResults, qualityReport(plans[i], v))
+		qualityComplete = qualityComplete && v["verified"] == true
+	}
 	out := map[string]any{
 		"space_id": spaceID, "object_ids": objectIDs,
 		"operation_count": len(ops), "object_count": len(objectIDs),
-		"updated": check.Complete(), "verified": check.Verified,
+		"updated": qualityComplete, "verified": check.Verified, "quality": qualityResults,
 	}
 	if check.MismatchCount > 0 {
 		out["mismatches"], out["mismatch_count"] = check.Mismatches, check.MismatchCount

@@ -16,3 +16,10 @@ __pycache__/
 
 # Lokale Deny-Liste für scripts/check-private.sh — nie committen
 .private-patterns
+
+# Local quality policy and deployment records
+.mcp-quality.json
+deployment.json
+
+# Lokale Liste bekannter Geheimnisse für scripts/check-private.sh, nie committen
+.private-secrets

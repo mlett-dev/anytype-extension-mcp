@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/gogo/protobuf/proto"
 	"github.com/gogo/protobuf/types"
 
 	"github.com/anyproto/anytype-heart/pb"
@@ -69,6 +70,7 @@ type RelationSpec struct {
 	APIKey    string `json:"api_property_key,omitempty"`
 	IsVisible bool   `json:"visible"`
 	Width     int32  `json:"width,omitempty"`
+	native    *model.BlockContentDataviewRelation
 }
 
 // Scalar view fields, spelled the way the tool schema and ViewSpec's JSON tags
@@ -502,6 +504,12 @@ func toProtoValue(v any) *types.Value {
 		return &types.Value{Kind: &types.Value_NumberValue{NumberValue: float64(value)}}
 	case string:
 		return &types.Value{Kind: &types.Value_StringValue{StringValue: value}}
+	case []string:
+		items := make([]*types.Value, 0, len(value))
+		for _, item := range value {
+			items = append(items, toProtoValue(item))
+		}
+		return &types.Value{Kind: &types.Value_ListValue{ListValue: &types.ListValue{Values: items}}}
 	case []any:
 		items := make([]*types.Value, 0, len(value))
 		for _, item := range value {
@@ -746,7 +754,7 @@ func viewFromModel(v *model.BlockContentDataviewView) ViewSpec {
 	}
 	for _, r := range v.Relations {
 		out.Relations = append(out.Relations, RelationSpec{
-			Key: r.Key, IsVisible: r.IsVisible, Width: r.Width,
+			Key: r.Key, IsVisible: r.IsVisible, Width: r.Width, native: proto.Clone(r).(*model.BlockContentDataviewRelation),
 		})
 	}
 	return out
@@ -1054,40 +1062,163 @@ func relationKeysOfView(spec ViewSpec) []string {
 // (SetSourceInSet -> MakeDataviewContent): it keeps the views but re-derives
 // every view's relations from the type, which resets column widths and
 // visibility, and it clears DefaultObjectTypeId and DefaultTemplateId outright.
-// The two defaults are read before the call and written back afterwards,
-// because losing them silently is the difference between "new object here uses
-// the Task template" and "new object here is a blank page".
+// Full native view metadata and columns are restored after the durable source
+// write, including fields that the public tool representation cannot express.
 func (c *Client) SetQuerySource(ctx context.Context, spaceID, objectID, blockID string, source []string) error {
-	before, beforeErr := c.InspectDataview(ctx, spaceID, objectID, blockID)
-
+	before, err := c.InspectDataview(ctx, spaceID, objectID, blockID)
+	if err != nil {
+		return err
+	}
+	if before.TargetObjectID != "" && before.TargetObjectID != objectID {
+		return fmt.Errorf("this is an embedded view; change source on its target query %s, or repoint it with block-embed-query", before.TargetObjectID)
+	}
+	if before.IsCollection {
+		return fmt.Errorf("a collection has manually selected members, not query source types")
+	}
+	if len(source) == 0 {
+		return fmt.Errorf("source must contain at least one object type")
+	}
+	defs, err := c.activeTypeDefinitions(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, id := range source {
+		if t := defs[id]; t == nil || t["id"] != id {
+			return fmt.Errorf("source must contain active type IDs from this workspace")
+		}
+		if seen[id] {
+			return fmt.Errorf("source repeats a type ID")
+		}
+		seen[id] = true
+	}
+	_, raw, _, _, err := c.loadDataviewBlock(ctx, spaceID, objectID, before.BlockID)
+	if err != nil {
+		return err
+	}
+	saved := proto.Clone(raw).(*model.BlockContentDataview)
+	// A source change must not silently retain a creation default that would
+	// create invisible objects of the old type. The caller decides the new default.
+	for _, v := range saved.Views {
+		if v.DefaultObjectTypeId != "" && !seen[v.DefaultObjectTypeId] {
+			return fmt.Errorf("view %s has a default object type outside the requested source; change/clear that default explicitly with query-view-update first", v.Id)
+		}
+	}
+	keys, err := c.loadRelationKeys(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	preserveKeys := []string{}
+	for _, v := range saved.Views {
+		for _, r := range v.Relations {
+			if _, err := keys.resolve(r.Key); err != nil {
+				return fmt.Errorf("view %s contains a stale property %s; resolve it before changing source", v.Id, r.Key)
+			}
+			preserveKeys = append(preserveKeys, r.Key)
+		}
+	}
 	callCtx, cancel := c.contextWithAuth(ctx)
-	resp, err := c.rpc.BlockDataviewSetSource(callCtx, &pb.RpcBlockDataviewSetSourceRequest{
-		ContextId: objectID, BlockId: blockID, Source: source,
-	})
+	// ObjectSetSource writes the durable setOf detail. BlockDataviewSetSource
+	// writes a local detail and reconstructs the block; its success is not a
+	// durable source change for a standalone query.
+	resp, err := c.rpc.ObjectSetSource(callCtx, &pb.RpcObjectSetSourceRequest{ContextId: objectID, Source: source})
 	cancel()
 	if err != nil {
-		return fmt.Errorf("gRPC BlockDataviewSetSource failed: %w", err)
+		return err
 	}
-	if resp.Error != nil && resp.Error.Code != pb.RpcBlockDataviewSetSourceResponseError_NULL {
-		return fmt.Errorf("BlockDataviewSetSource error (%s): %s", resp.Error.Code, resp.Error.Description)
+	if resp.Error != nil && resp.Error.Code != pb.RpcObjectSetSourceResponseError_NULL {
+		return fmt.Errorf("ObjectSetSource: %s", resp.Error.Description)
 	}
+	if err = c.registerRelations(ctx, objectID, before.BlockID, preserveKeys); err != nil {
+		return fmt.Errorf("source written, restoring registered properties failed: %w", err)
+	}
+	for _, v := range saved.Views {
+		callCtx, cancel := c.contextWithAuth(ctx)
+		reply, err := c.rpc.BlockDataviewViewUpdate(callCtx, &pb.RpcBlockDataviewViewUpdateRequest{ContextId: objectID, BlockId: before.BlockID, ViewId: v.Id, View: proto.Clone(v).(*model.BlockContentDataviewView)})
+		cancel()
+		if err != nil {
+			return err
+		}
+		if reply.Error != nil && reply.Error.Code != pb.RpcBlockDataviewViewUpdateResponseError_NULL {
+			return fmt.Errorf("source written, restoring view metadata failed: %s", reply.Error.Description)
+		}
+		current, err := c.findView(ctx, spaceID, objectID, before.BlockID, v.Id)
+		if err != nil {
+			return err
+		}
+		if err = c.replaceViewRelations(ctx, objectID, before.BlockID, v.Id, current.Relations, viewFromModel(v).Relations); err != nil {
+			return err
+		}
+	}
+	if saved.ActiveView != "" {
+		if err = c.SetActiveView(ctx, objectID, before.BlockID, saved.ActiveView); err != nil {
+			return err
+		}
+	}
+	if err = c.FlushTextChanges(ctx, spaceID, objectID); err != nil {
+		return fmt.Errorf("source written, closing before verification failed: %w", err)
+	}
+	fresh, err := c.InspectDataview(ctx, spaceID, objectID, before.BlockID)
+	if err != nil {
+		return err
+	}
+	if !sameStrings(fresh.Source, source) {
+		return fmt.Errorf("query source did not persist: requested %v, read %v", source, fresh.Source)
+	}
+	_, stored, _, _, err := c.loadDataviewBlock(ctx, spaceID, objectID, before.BlockID)
+	if err != nil {
+		return err
+	}
+	for _, v := range saved.Views {
+		var got *model.BlockContentDataviewView
+		for _, g := range stored.Views {
+			if g.Id == v.Id {
+				got = g
+			}
+		}
+		if got == nil {
+			return fmt.Errorf("source written, view %s disappeared", v.Id)
+		}
+		if err := viewPreserved(v, got); err != nil {
+			return fmt.Errorf("source written, view %s changed unexpectedly: %w", v.Id, err)
+		}
+	}
+	return nil
+}
+func sameStrings(a, b []string) bool {
+	a = append([]string{}, a...)
+	b = append([]string{}, b...)
+	sort.Strings(a)
+	sort.Strings(b)
+	return strings.Join(a, "\x00") == strings.Join(b, "\x00")
+}
 
-	if beforeErr != nil {
-		return nil
+// Extra hidden columns introduced by the new source are harmless; existing
+// widths, visibility, order and all scalar/unknown protobuf fields must survive.
+func viewPreserved(want, got *model.BlockContentDataviewView) error {
+	a := proto.Clone(want).(*model.BlockContentDataviewView)
+	b := proto.Clone(got).(*model.BlockContentDataviewView)
+	a.Relations = nil
+	b.Relations = nil
+	if !proto.Equal(a, b) {
+		return fmt.Errorf("view settings/filters/sorts differ")
 	}
-	for _, v := range before.Views {
-		if v.DefaultObjectTypeID == "" && v.DefaultTemplateID == "" {
-			continue
+	positions := map[string]int{}
+	actual := map[string]*model.BlockContentDataviewRelation{}
+	for i, r := range got.Relations {
+		positions[r.Key] = i
+		actual[r.Key] = r
+	}
+	last := -1
+	for _, r := range want.Relations {
+		g := actual[r.Key]
+		if g == nil || !proto.Equal(r, g) {
+			return fmt.Errorf("column %s lost its stored configuration", r.Key)
 		}
-		restore := ViewSpec{
-			DefaultObjectTypeID: v.DefaultObjectTypeID,
-			DefaultTemplateID:   v.DefaultTemplateID,
+		if positions[r.Key] < last {
+			return fmt.Errorf("column order changed")
 		}
-		restore.MarkSet(ViewFieldDefaultTypeID)
-		restore.MarkSet(ViewFieldDefaultTemplate)
-		if err := c.UpdateView(ctx, spaceID, objectID, blockID, v.ID, restore); err != nil {
-			return fmt.Errorf("source set, but restoring the default type and template of view %s failed: %w", v.ID, err)
-		}
+		last = positions[r.Key]
 	}
 	return nil
 }
@@ -1146,11 +1277,19 @@ func (c *Client) CreateView(ctx context.Context, spaceID, objectID, blockID stri
 // fields the caller supplied are overwritten. It is skipped entirely when the
 // call touches nothing but filters, sorts or columns.
 func (c *Client) UpdateView(ctx context.Context, spaceID, objectID, blockID, viewID string, spec ViewSpec) error {
+	original, err := c.findViewModel(ctx, spaceID, objectID, blockID, viewID)
+	if err != nil {
+		return err
+	}
+	expected := proto.Clone(original).(*model.BlockContentDataviewView)
 	keys, err := c.loadRelationKeys(ctx, spaceID)
 	if err != nil {
 		return err
 	}
 	if err := keys.applyToView(&spec); err != nil {
+		return err
+	}
+	if err := spec.patchModel(expected); err != nil {
 		return err
 	}
 
@@ -1238,6 +1377,22 @@ func (c *Client) UpdateView(ctx context.Context, spaceID, objectID, blockID, vie
 		if err := c.replaceViewRelations(ctx, objectID, blockID, viewID, current.Relations, spec.Relations); err != nil {
 			return fmt.Errorf("replacing columns: %w", err)
 		}
+	}
+	if spec.FiltersSet {
+		expected.Filters = newFilters
+	}
+	if spec.SortsSet {
+		expected.Sorts = newSorts
+	}
+	if err := c.FlushTextChanges(ctx, spaceID, objectID); err != nil {
+		return fmt.Errorf("view written, closing before verification failed: %w", err)
+	}
+	actual, err := c.findViewModel(ctx, spaceID, objectID, blockID, viewID)
+	if err != nil {
+		return err
+	}
+	if err := verifyViewUpdate(expected, actual, spec); err != nil {
+		return fmt.Errorf("view write could not be verified: %w", err)
 	}
 	return nil
 }
@@ -1339,15 +1494,23 @@ func (c *Client) replaceViewRelations(ctx context.Context, objectID, blockID, vi
 	for _, r := range wanted {
 		wantedKeys[r.Key] = true
 	}
+	currentNative := make(map[string]*model.BlockContentDataviewRelation, len(current))
 	currentWidth := make(map[string]int32, len(current))
 	for _, r := range current {
 		currentWidth[r.Key] = r.Width
+		currentNative[r.Key] = r.native
 	}
 
 	apply := func(spec RelationSpec, visible bool) error {
-		rel := &model.BlockContentDataviewRelation{
-			Key: spec.Key, IsVisible: visible, Width: spec.Width,
+		rel := &model.BlockContentDataviewRelation{}
+		original := spec.native
+		if original == nil {
+			original = currentNative[spec.Key]
 		}
+		if original != nil {
+			rel = proto.Clone(original).(*model.BlockContentDataviewRelation)
+		}
+		rel.Key, rel.IsVisible, rel.Width = spec.Key, visible, spec.Width
 		callCtx, cancel := c.contextWithAuth(ctx)
 		defer cancel()
 		// Replace inserts when the key is not there yet, so it covers both the
@@ -1380,10 +1543,10 @@ func (c *Client) replaceViewRelations(ctx context.Context, objectID, blockID, vi
 	order := make([]string, 0, len(wanted))
 	for _, r := range wanted {
 		order = append(order, r.Key)
-		if r.Width == 0 {
+		if r.Width == 0 && r.native == nil {
 			r.Width = currentWidth[r.Key]
 		}
-		if err := apply(r, true); err != nil {
+		if err := apply(r, r.IsVisible); err != nil {
 			return err
 		}
 	}
@@ -1738,4 +1901,69 @@ func (c *Client) SetObjectOrder(ctx context.Context, objectID, blockID, viewID, 
 		return fmt.Errorf("BlockDataviewObjectOrderUpdate error (%s): %s", resp.Error.Code, resp.Error.Description)
 	}
 	return nil
+}
+
+func verifyViewUpdate(expected, actual *model.BlockContentDataviewView, spec ViewSpec) error {
+	want := proto.Clone(expected).(*model.BlockContentDataviewView)
+	got := proto.Clone(actual).(*model.BlockContentDataviewView)
+	if spec.FiltersSet {
+		clearFilterIDs(want.Filters)
+		clearFilterIDs(got.Filters)
+	}
+	if spec.SortsSet {
+		for _, s := range want.Sorts {
+			s.Id = ""
+		}
+		for _, s := range got.Sorts {
+			s.Id = ""
+		}
+	}
+	if spec.RelationsSet {
+		positions := map[string]int{}
+		cols := map[string]*model.BlockContentDataviewRelation{}
+		for i, r := range got.Relations {
+			positions[r.Key] = i
+			cols[r.Key] = r
+		}
+		wanted := map[string]bool{}
+		last := -1
+		oldWidths := map[string]int32{}
+		for _, r := range expected.Relations {
+			oldWidths[r.Key] = r.Width
+		}
+		for _, r := range spec.Relations {
+			wanted[r.Key] = true
+			a := cols[r.Key]
+			width := r.Width
+			if width == 0 {
+				width = oldWidths[r.Key]
+			}
+			_, hadWidth := oldWidths[r.Key]
+			widthMismatch := a != nil && (r.Width != 0 || hadWidth) && a.Width != width
+			if a == nil || a.IsVisible != r.IsVisible || widthMismatch || positions[r.Key] < last {
+				return fmt.Errorf("column %s differs in visibility, width or order", r.Key)
+			}
+			last = positions[r.Key]
+		}
+		for _, r := range got.Relations {
+			if !wanted[r.Key] && r.IsVisible {
+				return fmt.Errorf("unrequested column %s is visible", r.Key)
+			}
+		}
+		want.Relations = nil
+		got.Relations = nil
+	}
+	if !spec.RelationsSet {
+		return viewPreserved(want, got)
+	}
+	if !proto.Equal(want, got) {
+		return fmt.Errorf("stored view differs from the requested patch or lost omitted settings")
+	}
+	return nil
+}
+func clearFilterIDs(filters []*model.BlockContentDataviewFilter) {
+	for _, f := range filters {
+		f.Id = ""
+		clearFilterIDs(f.NestedFilters)
+	}
 }

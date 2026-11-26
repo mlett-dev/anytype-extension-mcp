@@ -1,6 +1,6 @@
 # anytype-extension-mcp
 
-An MCP STDIO server for Anytype with 144 tools: block-level editing, query and
+An MCP STDIO server for Anytype with 148 tools: block-level editing, query and
 view configuration, tables, import/export and file transfer over gRPC, plus the
 REST surface of the official Anytype API.
 
@@ -26,6 +26,20 @@ that has a `-compact` variant here was not also added under its official name.
 offers no flag to change it. A containerised deployment therefore has to share
 the network namespace of the Anytype container
 (`docker run --network container:<name>`); a published port will not work.
+
+## Quality management
+
+Version 0.51.0 validates compact object creation/updates and native bulk property
+changes against each workspace's live schema, chooses unambiguous templates,
+checks duplicates, fills proven defaults/inheritance and verifies stored values.
+`quality-plan` is read-only; `quality-audit` supports dry-run and conservative
+repair. Ordinary partial updates preserve intentionally empty fields; template defaults
+and inheritance run on creation or explicit repair. Native property type restrictions
+can be read and changed with `property-get-object-types` / `property-set-object-types`.
+Query source and view updates verify persisted state. See the
+[regression review](docs/regression-review.md). Optional `.mcp-quality.json` on the existing data volume supplies workspace
+policies. See [quality management](docs/quality-management.md) for rules,
+verification, limits, deployment and tests.
 
 ## Tool set
 
@@ -590,21 +604,34 @@ came from a test.
 
 ## Before you commit
 
-This repository is public and every push is immediate, so a pre-commit check
-scans staged content for things that should not be published — credentials,
-absolute home directories, real content IDs, non-loopback addresses:
+This repository is public and every push is immediate, so `scripts/check-private.sh`
+refuses things that should not be published: credentials and token shapes, host
+paths, real content, participant and identity IDs, IP addresses, e-mail
+addresses, session URLs. Once `git config core.hooksPath .githooks` is set, it
+runs by itself at three points:
+
+| Hook | Checks |
+|---|---|
+| `pre-commit` | the staged content (what the commit records, not the worktree) |
+| `commit-msg` | the commit message |
+| `pre-push` | every commit the push would add, added lines and messages, so a commit made with `--no-verify` or before the hooks existed is still caught |
 
 ```bash
-scripts/check-private.sh          # staged content, what a commit would record
-scripts/check-private.sh --all    # the whole working tree
-
-git config core.hooksPath .githooks   # or install it as a pre-commit hook
+scripts/check-private.sh                 # staged content
+scripts/check-private.sh --all           # every tracked file
+scripts/check-private.sh --range A..B    # commits, as pre-push does
 ```
 
-Installation-specific strings — host paths, container names, space names —
-belong in a git-ignored `.private-patterns` file (one extended regex per line),
-not in the script itself: writing them there would publish exactly what they
-are meant to keep out.
+Two git-ignored files hold what must not be written into the script itself,
+because writing it there would publish exactly what it keeps out:
+
+- `.private-patterns`: installation-specific strings (host, person, space and
+  container names), one regex per line, matched case-insensitively.
+- `.private-secrets`: where the real secrets live, `label<TAB>file:/path` or
+  `label<TAB>cmd:command`. Their values are compared as fixed strings and never
+  printed, so a secret of no recognisable shape is caught too.
+
+The script warns when either file is missing.
 
 ## Build locally (static)
 

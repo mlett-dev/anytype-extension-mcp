@@ -31,6 +31,7 @@ func (s *mcpServer) dispatchServerInfoTool(name string, args map[string]any) (ma
 
 func (s *mcpServer) toolServerInfo() (map[string]any, error) {
 	out := map[string]any{
+		"quality_management":      map[string]any{"enabled": true, "policy_file": ".mcp-quality.json next to in/out, or ANYTYPE_QUALITY_CONFIG", "write_paths": []string{"create-objects-compact-many", "update-object-compact", "update-objects-compact-many", "objects-modify-property"}, "audit": "quality-audit", "dry_run": "quality-plan"},
 		"server":                  serverName,
 		"version":                 serverVersion,
 		"tool_count":              len(s.allToolDefs()),

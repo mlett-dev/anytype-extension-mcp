@@ -169,3 +169,45 @@ func (c *Client) IconStates(ctx context.Context, spaceID string, ids []string) (
 	}
 	return out, nil
 }
+
+// EnsureExactIconValue handles template precedence even when both icons have
+// the same format. It is called only after REST has accepted/validated the
+// requested emoji/image; clearing competing formats alone cannot fix this.
+func (c *Client) EnsureExactIconValue(ctx context.Context, spaceID, objectID, format, value string) error {
+	key := ""
+	switch format {
+	case IconFormatEmoji:
+		key = "iconEmoji"
+	case IconFormatFile:
+		key = "iconImage"
+	default:
+		return nil
+	}
+	fields, err := c.objectDetails(ctx, spaceID, objectID)
+	if err != nil {
+		return err
+	}
+	if fields[key].GetStringValue() == value {
+		return nil
+	}
+	callCtx, cancel := c.contextWithAuth(ctx)
+	resp, err := c.rpc.ObjectSetDetails(callCtx, &pb.RpcObjectSetDetailsRequest{ContextId: objectID, Details: []*model.Detail{{Key: key, Value: toProtoValue(value)}}})
+	cancel()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil && resp.Error.Code != pb.RpcObjectSetDetailsResponseError_NULL {
+		return fmt.Errorf("ObjectSetDetails(icon): %s", resp.Error.Description)
+	}
+	if err = c.FlushTextChanges(ctx, spaceID, objectID); err != nil {
+		return err
+	}
+	after, err := c.objectDetails(ctx, spaceID, objectID)
+	if err != nil {
+		return err
+	}
+	if after[key].GetStringValue() != value {
+		return fmt.Errorf("requested icon value did not persist")
+	}
+	return nil
+}

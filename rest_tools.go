@@ -202,7 +202,7 @@ func allRestToolDefs() []any {
 		// --- objects ------------------------------------------------------
 		map[string]any{
 			"name":        "delete-object",
-			"description": "Archive (soft-delete) ONE object. The object stays retrievable and reports archived=true; it is not permanently erased, and object-set-archived brings it back. For several objects use object-set-archived with archived=true instead — it takes a list and saves one call per object.",
+			"description": "Archive (soft-delete) ONE object. Archiving retains its outgoing links and therefore may leave it among backlinks; use object-flags to distinguish archived sources. Do not permanently delete or unlink user data merely to clean a backlink display. The object stays retrievable and reports archived=true; it is not permanently erased, and object-set-archived brings it back. For several objects use object-set-archived with archived=true instead — it takes a list and saves one call per object.",
 			"inputSchema": restSchema([]string{"space_id", "object_id"}, map[string]any{
 				"space_id":  spaceIDProp(),
 				"object_id": strProp("ID of the object to archive."),
@@ -1011,7 +1011,7 @@ func (s *mcpServer) toolCreateType(args map[string]any) (map[string]any, error) 
 	return s.verifyTypeIcon(spaceID, args, payload), nil
 }
 
-func (s *mcpServer) toolUpdateType(args map[string]any) (map[string]any, error) {
+func (s *mcpServer) toolUpdateTypeUnchecked(args map[string]any) (map[string]any, error) {
 	spaceID, err := requiredString(args, "space_id")
 	if err != nil {
 		return nil, err
@@ -1348,7 +1348,13 @@ func (s *mcpServer) runRestBatch(name string, spec batchSpec, args map[string]an
 		if !handled {
 			return nil, fmt.Errorf("unknown tool %q", name)
 		}
+		if err == nil && operationVerificationFailed(res) {
+			err = fmt.Errorf("write accepted but verification failed; inspect result")
+		}
 		entry := map[string]any{"index": i}
+		if operationVerificationFailed(res) {
+			entry["result"] = res
+		}
 		if spec.idKey != "" {
 			entry["id"] = itemArgs[spec.idKey]
 		}
