@@ -147,11 +147,20 @@ golive () {
     fail "rolled back to ${prev:7:12}"
   fi
   say "4/4 tool list"
-  if diff <(tool_names "$prev_tag") <(tool_names "$LIVE") > "$STATE.tools.diff"; then
-    echo "  unchanged"
+  # A failed read must not pass for "unchanged": that is the one answer that
+  # would leave the ChatGPT connector stale without anyone noticing.
+  local old_tools new_tools
+  if old_tools=$(tool_names "$prev_tag") && new_tools=$(tool_names "$LIVE") \
+     && [ -n "$old_tools" ] && [ -n "$new_tools" ]; then
+    if diff <(printf '%s\n' "$old_tools") <(printf '%s\n' "$new_tools") > "$STATE.tools.diff"; then
+      echo "  unchanged ($(printf '%s\n' "$new_tools" | wc -l) tools)"
+    else
+      sed 's/^/  /' "$STATE.tools.diff"
+      echo "  TOOLS CHANGED: refresh the ChatGPT connector, start a new chat"
+    fi
   else
-    sed 's/^/  /' "$STATE.tools.diff"
-    echo "  TOOLS CHANGED: refresh the ChatGPT connector, start a new chat"
+    echo "  COULD NOT READ the tool lists: compare them by hand and refresh the"
+    echo "  ChatGPT connector if in doubt"
   fi
   if [ "${1:-}" = "--restart" ]; then
     say "restarting consumers"
